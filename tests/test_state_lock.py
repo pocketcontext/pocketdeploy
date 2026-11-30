@@ -407,3 +407,38 @@ def test_plan_status_and_readonly_session_inspect_active_writer(deployment, monk
                 with pytest.raises(sqlite3.OperationalError, match='readonly'):
                     view.state.db.execute('DELETE FROM meta')
             assert db(store)['lock']['generation'] == generation
+
+
+def test_mutating_session_passes_lock_options_to_the_lease(deployment):
+    from pocketdeploy import runtime
+    config, state_path, store = deployment
+
+    class Cloud:
+        def __init__(self, *_):
+            pass
+
+    with runtime.session(config, provider_factory=Cloud, command='converge', label='carol@imac') as context:
+        assert context.lease is not None and context.lease.bound
+        context.state.set_meta('marker', 'session')
+    data = db(store)
+    assert data['lock']['state'] == 'released' and data['lock']['clean'] is True
+    assert data['lock']['info'] == {'command': 'converge', 'profile': 'synthetic', 'label': 'carol@imac'}
+    # A machine whose ledger is behind the vault restores under the lease.
+    synced, receipt = state_path.read_bytes(), state_lock.read_receipt(state_path)
+    with runtime.session(config, provider_factory=Cloud) as context:
+        context.state.set_meta('marker', 'newer')
+    state_path.write_bytes(synced)
+    state_lock._write_private_json(state_lock.receipt_path(state_path), receipt)
+    with pytest.raises(state_lock.LockRefused) as refused:
+        with runtime.session(config, provider_factory=Cloud):
+            pass
+    assert refused.value.code == 'vault_local_mismatch'
+    with runtime.session(config, provider_factory=Cloud, restore=True) as context:
+        assert context.lease.restored and context.state.get_meta('marker') == 'newer'
+    for options in ({'restore': True}, {'label': 'x'}, {'force': {'observed_generation': 1, 'reason': 'x'}}):
+        with pytest.raises(DeployError, match='Lock options'):
+            with runtime.session(config, read_only=True, provider_factory=Cloud, **options):
+                pass
+        with pytest.raises(DeployError, match='Lock options'):
+            with runtime.session({**config, 'state-lock': 'local'}, provider_factory=Cloud, **options):
+                pass

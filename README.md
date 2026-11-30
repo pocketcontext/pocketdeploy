@@ -992,9 +992,11 @@ in the payload, never in source text. Remote errors suppress stdout/stderr.
 These interfaces share the same transport as ONCE deployment operations.
 
 Application controllers can use `pocketdeploy.runtime.session(config,
-read_only=False, allow_create=False)` to open matching state and its provider/host
-under a local deployment lock, plus the vault lease with `state-lock: vault`
-(`Deployment.lease`; call `lease.checkpoint(state)` after recording a resource or
+read_only=False, allow_create=False, command='session', restore=False, label=None,
+force=None)` to open matching state and its provider/host under a local deployment
+lock, plus the vault lease with `state-lock: vault` (`Deployment.lease`; `command`
+and `label` describe the holder, `restore` and `force` mean `--restore` and
+`--force-lock`; lock options are refused without a mutating vault-locked session; call `lease.checkpoint(state)` after recording a resource or
 pending step, before applying a rotated secret). Read-only plans with `allow_create=True` leave a
 missing state absent. `recorded_operation(state, command, desired_hash)` records
 success, failure and interruption. `initialize(config, state, host, root)` prepares

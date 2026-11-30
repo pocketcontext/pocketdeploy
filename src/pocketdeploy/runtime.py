@@ -24,12 +24,20 @@ class Deployment:
 
 
 @contextmanager
-def session(config, *, read_only=False, allow_create=False, provider_factory=None):
-    """Open matching state under the deployment lock; plans never create state."""
+def session(config, *, read_only=False, allow_create=False, provider_factory=None,
+            command='session', restore=False, label=None, force=None):
+    """Open matching state under the deployment lock; plans never create state.
+
+    Under state-lock: vault a mutating session holds the vault lease. ``command``
+    and ``label`` describe the holder; ``restore`` and ``force`` have the meaning
+    of the CLI's --restore and --force-lock.
+    """
     root = Path(config['_root'])
     path = local_path(root, config['state-file'])
+    if (restore or force or label is not None) and (read_only or not state_lock.enabled(config)):
+        raise DeployError('Lock options require a mutating session with state-lock: vault.', code='invalid_usage')
     lease_guard = (nullcontext(None) if read_only or not state_lock.enabled(config)
-                   else state_lock.guard(config, path, command='session'))
+                   else state_lock.guard(config, path, command=command, restore=restore, label=label, force=force))
     inspect_live = read_only and state_lock.enabled(config)
     with (nullcontext() if inspect_live or read_only and not path.exists() else deployment_lock(path)), lease_guard as lease:
         fresh = not path.exists()
