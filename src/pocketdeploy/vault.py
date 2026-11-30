@@ -3,8 +3,6 @@ import json
 import hashlib
 import os
 import sqlite3
-import subprocess
-import re
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -93,40 +91,6 @@ def _legacy_files(config):
     return names
 
 
-def _config_hash(path):
-    if not path.is_file() or path.stat().st_size > MAX_FILE_SIZE:
-        raise DeployError('Restore matching configuration from Git before saving or restoring private state.')
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _provenance(config, root):
-    path = local_path(root, config.get('_file', 'colors.yml'))
-    result = {'schema': 1, 'sha256': _config_hash(path), 'git_commit': None, 'git_config_matches': None}
-    try:
-        completed = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', 'HEAD'],
-                                   capture_output=True, text=True, timeout=10)
-        commit = completed.stdout.strip()
-        if completed.returncode == 0 and re.fullmatch(r'[0-9a-f]{40,64}', commit):
-            result['git_commit'] = commit
-            tracked = subprocess.run(['git', '-C', str(root), 'show',
-                                      commit + ':./' + path.relative_to(root).as_posix()],
-                                     capture_output=True, timeout=10)
-            result['git_config_matches'] = (tracked.returncode == 0 and
-                hashlib.sha256(tracked.stdout).hexdigest() == result['sha256'])
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return result
-
-
-def _check_configuration(config, root, expected_hash):
-    caller_root = Path(config.get('_root', root)).resolve()
-    caller = local_path(caller_root, config.get('_file', 'colors.yml'))
-    destination = local_path(root, caller.relative_to(caller_root))
-    if _config_hash(caller) != expected_hash or _config_hash(destination) != expected_hash:
-        raise DeployError('Recovery configuration differs from the checkpoint; restore matching configuration from Git first.')
-    return destination
-
-
 def save(config, state, root, fence=None, revisions=None, allow_missing=False, synced=None):
     """Save the recovery set: files first, SQLite snapshot last.
 
@@ -140,7 +104,9 @@ def save(config, state, root, fence=None, revisions=None, allow_missing=False, s
     if config.get('state-lock') == 'vault' and not fence:
         raise DeployError('A recovery checkpoint requires the active vault lease.', code='vault_lock_required')
     root = Path(root).resolve()
-    provenance = _provenance(config, root)
+    # colors.yml is desired state, not recovery state: checkpoints never bind to
+    # its content or Git commit. Only KMS bookkeeping travels with the manifest.
+    provenance = {'schema': 2}
     previous = state.get_meta('vault-files', {})
     if revisions is None:
         revisions = {}
@@ -248,9 +214,7 @@ def restore(config, root, document, version, overwrite=False, sync=None):
                 if set(refs) not in (set(_legacy_files(config)), {'colors.yml', *_files(config)}):
                     raise ValueError()
             elif (set(refs) != set(_files(config)) - uncreated or not isinstance(provenance, dict)
-                  or provenance.get('schema') != 1
-                  or not isinstance(provenance.get('sha256'), str)
-                  or not re.fullmatch(r'[0-9a-f]{64}', provenance['sha256'])):
+                  or provenance.get('schema') not in (1, 2)):
                 raise ValueError()
             for ref in refs.values():
                 if (not isinstance(ref, dict) or not isinstance(ref.get('document'), str)
@@ -264,18 +228,13 @@ def restore(config, root, document, version, overwrite=False, sync=None):
             if (legacy or identity.get('deployment_id') != sync['deployment_id']
                     or {name: ref['document'] for name, ref in refs.items()} != sync['file_ids']):
                 raise DeployError('Vault recovery set does not match the deployment identity and locked documents.')
-        if legacy:
-            old_config = Path(directory) / 'legacy-colors.yml'
-            ref = refs['colors.yml']
-            _command(config, 'restore', ref['document'], '--version', ref['version'], '--to', old_config)
-            expected_hash = _config_hash(old_config)
-        else:
-            expected_hash = provenance['sha256']
-        if sync is None:
-            configuration = _check_configuration(config, root, expected_hash)
-        else:
-            caller_root = Path(config.get('_root', root)).resolve()
-            configuration = local_path(root, local_path(caller_root, config.get('_file', 'colors.yml')).relative_to(caller_root))
+        # Identity (profile and provider scope, plus deployment ID under the lease)
+        # binds the checkpoint; the current colors.yml may differ from the one in
+        # use when it was saved. plan/converge reconcile that difference.
+        caller_root = Path(config.get('_root', root)).resolve()
+        configuration = local_path(root, local_path(caller_root, config.get('_file', 'colors.yml')).relative_to(caller_root))
+        if not configuration.is_file():
+            raise DeployError('Place the deployment configuration from Git in the restore destination first.')
         if any(local_path(root, name).exists() for name in uncreated):
             raise DeployError('Local KMS authority conflicts with the incomplete checkpoint.')
         destinations = [(name, local_path(root, name)) for name in _files(config) if name not in uncreated]

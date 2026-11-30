@@ -162,7 +162,7 @@ def test_failed_download_leaves_destinations_untouched(tmp_path, monkeypatch):
     refs = {name: {'document': 'doc', 'version': 'version'} for name in vault._files(config)}
     with State(tmp_path / 'state', 'synthetic', scope(), create=True) as state:
         state.set_meta('vault-files', refs)
-        state.set_meta('vault-config', vault._provenance(config, tmp_path / 'source'))
+        state.set_meta('vault-config', {'schema': 2})
     count = 0
     def command(config, *args):
         nonlocal count
@@ -210,7 +210,8 @@ def stored_checkpoint(tmp_path, monkeypatch, *, legacy=False, github=False):
     with State(snapshot, 'synthetic', scope(), create=True) as state:
         state.set_meta('vault-files', refs)
         if not legacy:
-            state.set_meta('vault-config', vault._provenance(config, root))
+            # Schema 1 checkpoints recorded a configuration hash that restore now ignores.
+            state.set_meta('vault-config', {'schema': 1, 'sha256': '0' * 64, 'git_commit': None, 'git_config_matches': None})
     calls = []
 
     def command(config, *args):
@@ -218,8 +219,6 @@ def stored_checkpoint(tmp_path, monkeypatch, *, legacy=False, github=False):
         target = Path(args[args.index('--to') + 1])
         if args[1] == 'checkpoint':
             shutil.copyfile(snapshot, target)
-        elif args[1] == 'colors.yml':
-            target.write_text('synthetic public configuration')
         else:
             assert not args[1].startswith('.ssh/github-')
             target.write_text('synthetic private data')
@@ -233,26 +232,24 @@ def stored_checkpoint(tmp_path, monkeypatch, *, legacy=False, github=False):
 
 
 @pytest.mark.parametrize('legacy', [False, True])
-def test_restore_requires_matching_git_configuration_before_private_downloads(tmp_path, monkeypatch, legacy):
+def test_restore_accepts_changed_desired_configuration(tmp_path, monkeypatch, legacy):
+    # colors.yml is desired state: an edited, uncommitted or newer one never blocks recovery.
     config, destination, _, calls = stored_checkpoint(tmp_path, monkeypatch, legacy=legacy)
-    (destination / 'colors.yml').write_text('different config')
-    with pytest.raises(DeployError, match='differs'):
-        vault.restore(config, destination, 'checkpoint', 'v1', overwrite=True)
-    assert calls == (['checkpoint', 'colors.yml'] if legacy else ['checkpoint'])
-    assert (destination / 'colors.yml').read_text() == 'different config'
-    assert not (destination / '.colors.sqlite').exists()
+    (destination / 'colors.yml').write_text('different destination config')
+    Path(config['_file']).write_text('different selected config')
+    result = vault.restore(config, destination, 'checkpoint', 'v1', overwrite=True)
+    assert result['file_count'] == 6 and 'colors.yml' not in calls
+    assert (destination / 'colors.yml').read_text() == 'different destination config'
+    assert (destination / '.colors.sqlite').exists()
 
 
 @pytest.mark.parametrize('legacy', [False, True])
-def test_restore_requires_configuration_checkout_and_matching_caller(tmp_path, monkeypatch, legacy):
-    config, destination, _, _ = stored_checkpoint(tmp_path, monkeypatch, legacy=legacy)
+def test_restore_requires_configuration_checkout_before_private_downloads(tmp_path, monkeypatch, legacy):
+    config, destination, _, calls = stored_checkpoint(tmp_path, monkeypatch, legacy=legacy)
     (destination / 'colors.yml').unlink()
     with pytest.raises(DeployError, match='Git'):
         vault.restore(config, destination, 'checkpoint', 'v1')
-    (destination / 'colors.yml').write_text('synthetic public configuration')
-    Path(config['_file']).write_text('different selected config')
-    with pytest.raises(DeployError, match='differs'):
-        vault.restore(config, destination, 'checkpoint', 'v1')
+    assert calls == ['checkpoint'] and not (destination / '.colors.sqlite').exists()
 
 
 @pytest.mark.parametrize('github', [False, True])
@@ -264,7 +261,7 @@ def test_legacy_restore_preserves_git_config_and_skips_disposable_keys(tmp_path,
     assert result['file_count'] == 6
     assert (destination / 'colors.yml').stat().st_ino == original
     assert not list((destination / '.ssh').glob('github-*'))
-    assert len(calls) == 8
+    assert len(calls) == 7  # The legacy colors.yml document is neither downloaded nor compared.
 
 
 def test_legacy_manifest_rejects_partial_key_pair(tmp_path, monkeypatch):
@@ -291,27 +288,10 @@ def test_new_snapshot_does_not_require_or_save_github_keys(tmp_path, monkeypatch
         state.set_meta('vault-files', {'colors.yml': {'document': 'old', 'version': 'v1'}})
         vault.save(config, state, tmp_path)
         assert set(state.get_meta('vault-files')) == set(vault._files(config))
-        assert state.get_meta('vault-config')['sha256'] == vault._config_hash(tmp_path / 'colors.yml')
+        assert state.get_meta('vault-config') == {'schema': 2}  # No configuration hash or Git commit.
     assert 'colors.yml' not in uploaded
     assert not any(name.startswith('github-') for name in uploaded)
     assert len(uploaded) == 7
-
-
-def test_config_provenance_records_dirty_content_without_falsely_attributing_it(tmp_path):
-    import subprocess
-    config = setup_files(tmp_path)
-    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
-    subprocess.run(['git', '-C', str(tmp_path), 'add', 'colors.yml'], check=True)
-    subprocess.run(['git', '-C', str(tmp_path), '-c', 'user.name=Synthetic',
-                    '-c', 'user.email=synthetic@example.com', 'commit', '-qm', 'fixture'], check=True)
-    initial = vault._provenance(config, tmp_path)
-    assert len(initial['git_commit']) == 40
-    assert initial['git_config_matches'] is True
-    (tmp_path / 'colors.yml').write_text('changed configuration')
-    changed = vault._provenance(config, tmp_path)
-    assert changed['git_commit'] == initial['git_commit']
-    assert changed['git_config_matches'] is False
-    assert changed['sha256'] != initial['sha256']
 
 
 @pytest.mark.parametrize('name', ['colors.yml', './colors.yml', '.envrc', '.colors.sqlite',
@@ -326,7 +306,7 @@ def test_backup_paths_cannot_alias_excluded_files(tmp_path, name):
 
 
 @pytest.mark.parametrize('legacy', [False, True])
-@pytest.mark.parametrize('failure', ['missing', 'destination', 'caller', 'state-alias'])
+@pytest.mark.parametrize('failure', ['missing', 'state-alias', None])
 def test_custom_configuration_restore_safety(tmp_path, monkeypatch, legacy, failure):
     config, destination, _, calls = stored_checkpoint(tmp_path, monkeypatch, legacy=legacy)
     source_config = Path(config['_file'])
@@ -334,20 +314,21 @@ def test_custom_configuration_restore_safety(tmp_path, monkeypatch, legacy, fail
     source_config.rename(selected)
     config['_file'] = str(selected)
     destination_config = destination / 'custom.yml'
-    # A matching default filename must not bypass verification of the selected one.
-    shutil.copyfile(destination / 'colors.yml', destination_config)
+    # A present default filename must not stand in for the selected one.
+    destination_config.write_text('different destination configuration')
+    selected.write_text('different caller configuration')
     if failure == 'missing':
         destination_config.unlink()
-    elif failure == 'destination':
-        destination_config.write_text('different destination configuration')
-    elif failure == 'caller':
-        selected.write_text('different caller configuration')
-    else:
+    elif failure == 'state-alias':
         config['state-file'] = 'custom.yml'
     original_files = {p.name: p.read_bytes() for p in destination.iterdir()}
-    with pytest.raises(DeployError, match='Git|differs|distinct'):
+    if failure is None:
         vault.restore(config, destination, 'checkpoint', 'v1', overwrite=True)
-    assert calls == (['checkpoint', 'colors.yml'] if legacy else ['checkpoint'])
+        assert destination_config.read_text() == 'different destination configuration'
+        return
+    with pytest.raises(DeployError, match='Git|distinct'):
+        vault.restore(config, destination, 'checkpoint', 'v1', overwrite=True)
+    assert calls == ['checkpoint']
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == original_files
 
 

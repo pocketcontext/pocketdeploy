@@ -200,9 +200,8 @@ it in arguments. Reuse an existing unlocked session.
 The recovery set includes `.envrc.private`, operator and host SSH key pairs,
 known hosts and a consistent SQLite snapshot. File versions upload first; state
 uploads last with exact references. `colors.yml`, `.envrc` and code come from Git.
-The snapshot records the configuration content SHA256 and Git commit when
-available. Commit desired configuration before saving or preserve local edits
-separately; content hashes must match during recovery.
+`colors.yml` is desired state: checkpoints record neither its hash nor a Git
+commit, and an edited or uncommitted configuration never blocks saving or recovery.
 GitHub deployment keys are excluded. Every `converge` rotates every configured
 GitHub deployment key: new host key alongside the old, then the `SSH_PRIVATE_KEY`
 secret, then removal of the old host authority. Interrupted rotations resume with
@@ -225,8 +224,9 @@ local state and reconcile cloud reality when recovering an older checkpoint.
 Retry a failed save after fixing Vault access; do not rerun infrastructure changes
 just to retry the backup.
 
-Check out matching `colors.yml` into the recovery destination before restoring.
-For explicit `vault-restore`, both selected and destination configuration must match the checkpoint hash.
+Check out the deployment's `colors.yml` into the recovery destination before
+restoring; it may differ from the one used when the checkpoint was saved.
+Restore binds the checkpoint by profile and provider scope.
 Configuration is never overwritten. Existing private destinations require
 explicit `--overwrite`. Restore neither executes private files nor deploys.
 Stop the old operator before handover, review non-secret desired state, and run
@@ -235,8 +235,8 @@ mutations, with the required bindings supplied by your trusted shell. An interru
 restore must be repeated; publication is not atomic. Keep independent encrypted
 recovery material if VaultContext depends on the infrastructure being recovered.
 
-Older snapshots remain readable: their configuration is staged for hash
-verification only, and their GitHub keys are skipped. Historical Vault documents
+Older snapshots remain readable: recorded configuration hashes are ignored,
+legacy configuration documents are not downloaded, and their GitHub keys are skipped. Historical Vault documents
 are retained. Retired configuration fields must be migrated before creating a
 new recovery checkpoint.
 

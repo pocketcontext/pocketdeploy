@@ -505,9 +505,9 @@ no resource replacement was proposed.
 ## Git configuration recovery and disposable GitHub keys
 
 New Vault snapshots exclude colors.yml and GitHub deployment key files. Synthetic
-recovery checks cover current and legacy manifests, matching caller/destination
-configuration hashes, dirty Git provenance, missing configuration and reserved
-path aliases. GitHub tests cover missing/partial keys, private/public mismatch,
+recovery checks cover current and legacy manifests, restoring with a changed
+caller/destination configuration (no hash or Git binding since 2026-11-30),
+missing configuration and reserved path aliases. GitHub tests cover missing/partial keys, private/public mismatch,
 additive authorization, failed secret publication, interrupted preparation and
 failed pruning with retry. No live Vault backup or credential rotation was
 performed for this change. Existing Vault history is retained.

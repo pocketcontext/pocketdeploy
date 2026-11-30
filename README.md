@@ -765,21 +765,22 @@ complete recovery set can be saved. Create an empty private bindings file if the
 deployment needs none. File versions upload first; the SQLite snapshot uploads
 last and references their exact versions.
 
-`colors.yml`, `.envrc` and package code come from Git. The snapshot records the
-configuration content SHA256 and Git commit when available; the content hash
-is authoritative, so unrelated Git commits do not prevent recovery. Preserve
-uncommitted configuration separately or commit it before saving: a commit ID
-alone cannot recover local edits. GitHub deployment keys are disposable and are
+`colors.yml`, `.envrc` and package code come from Git. `colors.yml` is desired
+state, not recovery state: checkpoints record neither its content hash nor a Git
+commit, so converging or saving with an edited or uncommitted configuration is
+fine, and keeping it in Git is up to the operator. GitHub deployment keys are disposable and are
 excluded from Vault; convergence recreates missing keys using the recovered
 operator SSH authority and GitHub administrator access.
 
-Before restoring, check out matching `colors.yml` in the destination directory.
-If `-f` selects a different configuration filename, use that same filename in
-the destination directory.
-Both the selected configuration and destination configuration must match the
-checkpoint hash. Restore never replaces configuration, even with `--overwrite`.
-Older snapshots containing configuration and GitHub keys remain readable: their
-configuration is staged only to verify its hash, and their GitHub keys are skipped.
+Before restoring, check out the deployment's `colors.yml` in the destination
+directory. If `-f` selects a different configuration filename, use that same
+filename in the destination directory. It may differ from the configuration in
+use when the checkpoint was saved: restore binds the checkpoint by profile and
+provider scope (and deployment identity under the vault lease), and `plan` then
+shows what the current desired state would change. Restore never replaces
+configuration, even with `--overwrite`. Older snapshots remain readable: a
+recorded configuration hash is ignored, a legacy configuration document is not
+downloaded, and legacy GitHub keys are skipped.
 Existing Vault documents and historical versions are not deleted.
 The snapshot does not need to contain its own newly assigned Vault version ID.
 Vault's file limit is 8 MiB. With the default `state-lock: local`, Vault operations
